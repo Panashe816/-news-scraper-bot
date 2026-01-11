@@ -6,6 +6,7 @@ from datetime import datetime
 import psycopg2
 import hashlib
 import re
+import requests
 
 
 # ------------------- CONFIG -------------------
