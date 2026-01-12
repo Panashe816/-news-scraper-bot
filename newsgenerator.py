@@ -442,25 +442,27 @@ CATEGORY_KEYWORDS = {
 # Utility functions
 
 # -------------------------------------------------------
-# ⭐ NEW FIX: Clean all text while preserving paragraphs
+# ⭐ CLEAN TEXT (preserve paragraphs, remove AI junk)
 # -------------------------------------------------------
 def clean_text(text: str) -> str:
     if not text:
         return ""
 
-    # Remove control characters EXCEPT newlines
+    # Remove RESPONSE / markdown / code fences
+    text = re.sub(r'\[RESPONSE\]', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'```html|```', '', text, flags=re.IGNORECASE)
+
+    # Remove control characters except newlines
     text = re.sub(r'[\x00-\x09\x0B\x0C\x0E-\x1F\x7F-\x9F]', '', text)
 
-    # Remove zero-width characters
+    # Remove zero-width chars
     text = re.sub(r'[\u200B-\u200D\uFEFF]', '', text)
 
-    # Remove unwanted AI junk tokens
+    # Remove junk tokens
     text = re.sub(r'(<s>|</s>|<o>|<B>|\[BOS\]|\[OUT\]|\$|\^|⬇️)', '', text)
 
-    # Collapse extra spaces (but do NOT remove newlines)
+    # Collapse spaces (keep paragraphs)
     text = re.sub(r'[ ]{2,}', ' ', text)
-
-    # Normalize paragraph spacing
     text = re.sub(r'\n{3,}', '\n\n', text)
 
     return text.strip()
@@ -468,10 +470,13 @@ def clean_text(text: str) -> str:
 
 
 def clean_headline(headline):
-    return re.sub(r'\s*[-–—|]\s*[^-–—|]+$', '', headline).strip()
+    headline = re.sub(r'\s*[-–—|]\s*[^-–—|]+$', '', headline)
+    return clean_text(headline)
+
 
 def clean_body_sources(html_content):
     return re.sub(r'(Source[s]?:\s*.*(?:\n|$))', '', html_content, flags=re.IGNORECASE)
+
 
 def strip_html_wrapper(full_html):
     body_match = re.search(r"<body[^>]*>(.*?)</body>", full_html, re.DOTALL | re.IGNORECASE)
@@ -479,25 +484,25 @@ def strip_html_wrapper(full_html):
         return body_match.group(1).strip()
     return full_html.strip()
 
+
 def limit_title_words(title, min_words=10, max_words=12):
     words = title.split()
-    if len(words) < min_words:
-        return title
-    elif len(words) > max_words:
+    if len(words) > max_words:
         return ' '.join(words[:max_words])
     return title
+
 
 def pick_keywords(category, count=3):
     keywords_list = CATEGORY_KEYWORDS.get(category, ["breaking", "news"])
     return random.sample(keywords_list, min(count, len(keywords_list)))
 
+
 def get_db_connection():
-    print("[DEBUG] Connecting to database...")
     return psycopg2.connect(DATABASE_URL)
+
 
 def fetch_unprocessed_headlines(category, limit=1):
     try:
-        print(f"[DEBUG] Fetching unprocessed headlines for category: {category}")
         conn = get_db_connection()
         cur = conn.cursor()
         cur.execute(
@@ -507,7 +512,6 @@ def fetch_unprocessed_headlines(category, limit=1):
             (category, limit)
         )
         rows = cur.fetchall()
-        print(f"[DEBUG] Retrieved {len(rows)} headlines for category {category}")
         cur.close()
         conn.close()
         return rows
@@ -515,9 +519,13 @@ def fetch_unprocessed_headlines(category, limit=1):
         print(f"[ERROR] Failed to fetch headlines: {e}")
         return []
 
+
 def rephrase_headline(original_headline, api_key):
-    print(f"[DEBUG] Rephrasing headline: {original_headline}")
-    prompt = f"Make this news headline more thrilling and emotional without changing its meaning. Do NOT include any source names: '{original_headline}'"
+    prompt = (
+        "Rewrite this news headline to be emotional and engaging without changing meaning. "
+        "Do NOT add explanations, labels, or formatting.\n\n"
+        f"Headline: {original_headline}"
+    )
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     data = {
         "model": MODEL,
@@ -527,78 +535,68 @@ def rephrase_headline(original_headline, api_key):
     }
     try:
         res = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json=data)
-        res_json = res.json()
-        print(f"[DEBUG] Rephrase API response: {res_json}")
-        return res_json.get("choices", [{}])[0].get("message", {}).get("content", original_headline)
-    except Exception as e:
-        print(f"[ERROR] Rephrase API failed: {e}")
+        return res.json().get("choices", [{}])[0].get("message", {}).get("content", original_headline)
+    except Exception:
         return original_headline
 
+
+# -------------------------------------------------------
+# ⭐ ARTICLE GENERATOR (HARD-LOCKED FORMAT)
+# -------------------------------------------------------
 def generate_article(title, keywords, api_key):
-    print(f"[DEBUG] Generating article for: {title}")
     prompt = (
-        f"Write a highly detailed, engaging, and SEO-optimized news article of at least 1000 words "
-        f"for the headline: {title}.\n"
-        f"Category keywords to include naturally: {', '.join(keywords)}.\n"
-        f"Use emotional subheadings, in-depth background, quotes, statistics, and real-world context.\n"
-        f"Include at least one <img> tag at the top and a few throughout the article.\n"
-        f"Do NOT mention any sources or credits. Return the article in clean HTML starting with <h1>."
+        "You are a professional news journalist.\n\n"
+        "STRICT RULES:\n"
+        "- Write ONE continuous news article\n"
+        "- DO NOT use subheadings\n"
+        "- DO NOT repeat the title\n"
+        "- DO NOT include markdown or explanations\n"
+        "- DO NOT include response labels\n"
+        "- Output CLEAN HTML ONLY\n"
+        "- Use <p> tags for paragraphs\n"
+        "- Write like Reuters or AP\n\n"
+        f"Headline: {title}\n"
+        f"Include these keywords naturally: {', '.join(keywords)}\n"
+        "Minimum length: 800 words\n"
     )
+
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     data = {
         "model": MODEL,
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.7,
+        "temperature": 0.6,
         "max_tokens": 3000,
     }
+
     try:
         res = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json=data)
-        print(f"[DEBUG] Article API status: {res.status_code}")
-        res_json = res.json()
-        print(f"[DEBUG] Article API response keys: {list(res_json.keys())}")
-        html_content = res_json.get("choices", [{}])[0].get("message", {}).get("content", "")
+        html_content = res.json().get("choices", [{}])[0].get("message", {}).get("content", "")
 
-        # Fix: Clean source junk
         html_content = clean_body_sources(html_content)
         html_content = strip_html_wrapper(html_content)
-
-        # ⭐ FIX: Clean article text BEFORE saving
         html_content = clean_text(html_content)
 
-        print(f"[DEBUG] Generated article length: {len(html_content)} characters")
-        return html_content
+        # 🚫 REMOVE any extra headings if AI disobeys
+        html_content = re.sub(r'<h[2-6][^>]*>.*?</h[2-6]>', '', html_content, flags=re.DOTALL | re.IGNORECASE)
+
+        return html_content.strip()
+
     except Exception as e:
         print(f"[ERROR] Article generation failed: {e}")
         return ""
 
+
 def fetch_cover_image(query):
-    print(f"[DEBUG] Fetching cover image for query: {query}")
     headers = {"Authorization": PEXELS_API_KEY}
     params = {"query": query, "per_page": 1}
     try:
         res = requests.get(PEXELS_URL, headers=headers, params=params)
-        res_json = res.json()
-        print(f"[DEBUG] Pexels API response keys: {list(res_json.keys())}")
-        return res_json['photos'][0]['src']['original']
-    except Exception as e:
-        print(f"[ERROR] Failed to fetch cover image: {e}")
+        return res.json()['photos'][0]['src']['original']
+    except Exception:
         return None
 
-def sprinkle_images_in_article(article_text, image_urls):
-    print(f"[DEBUG] Sprinkling {len(image_urls)} images into article")
-    paragraphs = article_text.split('\n\n')
-    if len(paragraphs) < 3 or not image_urls:
-        return article_text
-    spaced_indices = list(range(1, len(paragraphs), max(1, len(paragraphs)//(len(image_urls)+1))))
-    for i, img_url in zip(spaced_indices, image_urls):
-        img_tag = f'<img src="{img_url}" alt="Related image" style="width:100%;margin:15px 0;border-radius:10px;">'
-        paragraphs.insert(i, img_tag)
-    return "\n\n".join(paragraphs)
 
 def save_article_to_db(title, category, html_content):
-    print(f"[DEBUG] Saving article to DB: {title}")
-
-    # ⭐ FIX: clean title + clean article before saving
     title = clean_text(title)
     html_content = clean_text(html_content)
 
@@ -621,12 +619,11 @@ def save_article_to_db(title, category, html_content):
         conn.commit()
         cur.close()
         conn.close()
-        print(f"[✅] Saved article: {title!r}")
     except Exception as e:
-        print(f"[❌] Error saving article: {e}")
+        print(f"[ERROR] DB save failed: {e}")
+
 
 def mark_headline_as_processed(id):
-    print(f"[DEBUG] Marking headline as processed: {id}")
     try:
         conn = get_db_connection()
         cur = conn.cursor()
@@ -634,12 +631,13 @@ def mark_headline_as_processed(id):
         conn.commit()
         cur.close()
         conn.close()
-        print(f"[DEBUG] Headline {id} marked as processed.")
     except Exception as e:
-        print(f"[ERROR] Failed to mark headline as processed: {e}")
+        print(f"[ERROR] Failed to mark headline: {e}")
+
 
 def hash_text(text):
     return hashlib.md5(text.encode()).hexdigest()
+
 
 def is_duplicate(text):
     try:
@@ -648,6 +646,7 @@ def is_duplicate(text):
     except:
         history = {}
     return hash_text(text) in history
+
 
 def save_history(text):
     try:
@@ -658,65 +657,49 @@ def save_history(text):
     history[hash_text(text)] = str(datetime.utcnow())
     with open(HISTORY_FILE, 'w') as f:
         json.dump(history, f, indent=2)
-    print(f"[DEBUG] Added article hash to history file")
+
 
 # ------------------- BATCH GENERATOR -------------------
 def generate_articles_batch():
     for category, site_name in CATEGORIES.items():
-        print(f"\n[INFO] Generating article for category '{category}' ({site_name})")
         api_index = CATEGORY_API_MAP.get(category, 0)
         api_key = OPENROUTER_APIS[api_index]
-        print(f"[DEBUG] Using API key index {api_index}")
 
         headlines = fetch_unprocessed_headlines(category, limit=1)
         if not headlines:
-            print(f"[INFO] No unprocessed headlines for category '{category}'")
             continue
 
         for id, original_headline, published_at, url, source, cat in headlines:
-            print(f"[DEBUG] Processing headline ID {id}: {original_headline}")
-            rephrased_title = rephrase_headline(original_headline, api_key)
-            rephrased_title = clean_headline(rephrased_title)
-            rephrased_title = limit_title_words(rephrased_title, min_words=10, max_words=12)
-
-            # ⭐ FIX: Clean title after transformations
-            rephrased_title = clean_text(rephrased_title)
-
-            print(f"[DEBUG] Final rephrased title: {rephrased_title}")
+            title = rephrase_headline(original_headline, api_key)
+            title = clean_headline(title)
+            title = limit_title_words(title)
 
             keywords = pick_keywords(category)
-            print(f"[DEBUG] Picked keywords: {keywords}")
-            article_html = generate_article(rephrased_title, keywords, api_key)
+            article_body = generate_article(title, keywords, api_key)
 
-            if not article_html or len(article_html) < 100:
-                print(f"[SKIP] Article too short for headline: {rephrased_title!r} (Length: {len(article_html)})")
+            if not article_body or len(article_body) < 500:
                 continue
 
-            if is_duplicate(article_html):
-                print(f"[SKIP] Duplicate article for headline: {rephrased_title!r}")
+            if is_duplicate(article_body):
                 continue
 
-            image_urls = []
-            cover_image_url = fetch_cover_image(rephrased_title)
-            if cover_image_url:
-                image_urls.append(cover_image_url)
-            print(f"[DEBUG] Image URLs: {image_urls}")
+            image_url = fetch_cover_image(title)
 
-            article_with_images = sprinkle_images_in_article(article_html, image_urls)
-            if cover_image_url:
-                article_with_images = f'<img src="{cover_image_url}" alt="{rephrased_title}" style="width:100%;border-radius:10px;">\n' + article_with_images
+            final_html = f"<h1>{title}</h1>\n"
+            if image_url:
+                final_html += (
+                    f'<img src="{image_url}" alt="{title}" '
+                    f'style="width:100%;height:auto;margin:20px 0;border-radius:10px;">\n'
+                )
+            final_html += article_body
 
-            save_article_to_db(rephrased_title, category, article_with_images)
+            save_article_to_db(title, category, final_html)
             mark_headline_as_processed(id)
-            save_history(article_with_images)
+            save_history(final_html)
 
-            print(f"[✅] Article generated and saved for headline: {rephrased_title!r}")
-
-        print("-" * 60)
         time.sleep(2)
+
 
 # ------------------ MAIN RUNNER ------------------
 if __name__ == "__main__":
-    print("[INFO] Starting article generator batch run...\n")
     generate_articles_batch()
-    print("[DONE] Batch run finished]")   ,
