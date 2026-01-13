@@ -5,7 +5,7 @@ import json
 import random
 import time
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 # ---------------- CONFIG ----------------
 DATABASE_URL = "postgresql://universalnews_user:V5niNC00UBFDXwyOvFJhCLjiYHFXZi8b@dpg-d4a28v7diees73cr0bm0-a.virginia-postgres.render.com/universalnews"
@@ -50,15 +50,27 @@ def get_db_connection():
 def clean_text(text: str) -> str:
     if not text:
         return ""
+    # Remove control characters
     text = re.sub(r'[\x00-\x09\x0B\x0C\x0E-\x1F\x7F-\x9F]', '', text)
+    # Remove zero-width characters
     text = re.sub(r'[\u200B-\u200D\uFEFF]', '', text)
+    # Remove junk tokens
     text = re.sub(r'(<s>|</s>|<o>|<B>|\[BOS\]|\[OUT\]|\$|\^|⬇️)', '', text)
-    text = re.sub(r'[ ]{2,}', ' ', text)
+    # Remove leftover Markdown or symbols
+    text = re.sub(r'[*#"]', '', text)
+    text = re.sub(r'\s{2,}', ' ', text)
     text = re.sub(r'\n{3,}', '\n\n', text)
     return text.strip()
 
 def clean_headline(headline):
-    return re.sub(r'\s*[-–—|]\s*[^-–—|]+$', '', headline).strip()
+    if not headline:
+        return ""
+    # Remove incomplete headline prefixes and junk like **BREAKING:**
+    headline = re.sub(r'^\**\s*(BREAKING|TRENDING|TOP HEADLINE)[:\-–—]?\s*', '', headline, flags=re.IGNORECASE)
+    headline = re.sub(r'[\*\#"]', '', headline)
+    headline = re.sub(r'\[RESPONSE\]|\[OUTST\]', '', headline, flags=re.IGNORECASE)
+    headline = re.sub(r'\s*[-–—|]\s*[^-–—|]+$', '', headline)  # Remove trailing junk after dashes/pipes
+    return clean_text(headline).strip()
 
 def strip_html_wrapper(full_html):
     body_match = re.search(r"<body[^>]*>(.*?)</body>", full_html, re.DOTALL | re.IGNORECASE)
@@ -92,7 +104,6 @@ def save_history(text):
         json.dump(history, f, indent=2)
 
 def extract_title_from_content(content):
-    """Extract a title from HTML or Markdown if the main title is missing."""
     match = re.search(r"<h1[^>]*>(.*?)</h1>", content, re.IGNORECASE)
     if match:
         return clean_text(match.group(1))
@@ -103,22 +114,22 @@ def extract_title_from_content(content):
     return " ".join(words[:10]) + "..." if words else "Untitled Article"
 
 def extract_first_image_url(html_content):
-    """Extract the first <img> src URL from article HTML."""
     match = re.search(r'<img\s+src="([^"]+)"', html_content)
     return match.group(1) if match else None
 
 # ---------------- DATABASE FUNCTIONS ----------------
 def fetch_unprocessed_headlines(category, limit=1):
+    one_hour_ago = datetime.now(timezone.utc) - timedelta(hours=1)
     try:
         conn = get_db_connection()
         cur = conn.cursor()
         cur.execute("""
-            SELECT id, headline, published_at, url, source, type, image_url
+            SELECT id, headline, published_at, url, source, type, image_url, summary
             FROM highlighted_headlines
-            WHERE type = %s AND generated = FALSE
+            WHERE type = %s AND generated = FALSE AND published_at >= %s AND image_url IS NOT NULL
             ORDER BY published_at ASC
             LIMIT %s
-        """, (category, limit))
+        """, (category, one_hour_ago, limit))
         rows = cur.fetchall()
         cur.close()
         conn.close()
@@ -176,7 +187,7 @@ def save_article_to_db(headline_id, title, category, content, url, source, image
         print(f"[ERROR] Failed to save article: {e}")
 
 # ---------------- OPENROUTER FUNCTIONS ----------------
-def rephrase_headline(original_headline, api_key):
+def rephrase_headline(original_headline, api_key, retries=3):
     prompt = f"Make this news headline more thrilling and emotional without changing its meaning: '{original_headline}'"
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     data = {
@@ -185,32 +196,41 @@ def rephrase_headline(original_headline, api_key):
         "temperature": 0.9,
         "max_tokens": 80,
     }
-    try:
-        res = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json=data)
-        res_json = res.json()
-        return res_json.get("choices", [{}])[0].get("message", {}).get("content", original_headline)
-    except Exception as e:
-        print(f"[ERROR] Rephrase API failed: {e}")
-        return original_headline
+    for attempt in range(retries):
+        try:
+            res = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json=data, timeout=15)
+            res_json = res.json()
+            return res_json.get("choices", [{}])[0].get("message", {}).get("content", original_headline)
+        except Exception as e:
+            print(f"[WARN] Rephrase API attempt {attempt+1} failed: {e}")
+            time.sleep(2)
+    return original_headline
 
-def generate_article(title, keywords, api_key, image_url=None):
+def generate_article(title, keywords, api_key, summary=None, image_url=None, retries=3):
     prompt = (
         f"Write a highly detailed, engaging, SEO-optimized news article of at least 1000 words "
         f"for the headline: {title}. Include keywords: {', '.join(keywords)}. "
         f"Use emotional subheadings, quotes, statistics. Include at least one <img> at top. "
+        f"Include this summary as context: {summary if summary else ''}. "
         f"Do NOT include sources."
     )
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     data = {"model": MODEL, "messages": [{"role": "user", "content": prompt}], "temperature": 0.7, "max_tokens": 3000}
-    try:
-        res = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json=data)
-        html_content = res.json().get("choices", [{}])[0].get("message", {}).get("content", "")
-        html_content = strip_html_wrapper(html_content)
-        html_content = clean_text(html_content)
-        return html_content
-    except Exception as e:
-        print(f"[ERROR] Article generation failed: {e}")
-        return ""
+
+    for attempt in range(retries):
+        try:
+            res = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json=data, timeout=30)
+            html_content = res.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+            html_content = strip_html_wrapper(html_content)
+            html_content = clean_text(html_content)
+            if len(html_content) >= 1000:
+                return html_content
+            else:
+                print(f"[WARN] Generated article too short ({len(html_content)} chars), retrying...")
+        except Exception as e:
+            print(f"[WARN] Article generation attempt {attempt+1} failed: {e}")
+            time.sleep(2)
+    return ""
 
 # ---------------- BATCH GENERATOR ----------------
 def generate_articles_batch():
@@ -224,27 +244,29 @@ def generate_articles_batch():
             print(f"[INFO] No unprocessed headlines for {category}")
             continue
 
-        for id, headline, published_at, url, source, cat, image_url in headlines:
+        for id, headline, published_at, url, source, cat, image_url, summary in headlines:
             print(f"[DEBUG] Processing headline ID {id}: {headline}")
-            rephrased_title = rephrase_headline(headline, api_key)
-            rephrased_title = clean_headline(rephrased_title)
+            cleaned_headline = clean_headline(headline)
+            if not cleaned_headline:
+                print(f"[WARN] Skipping empty or invalid headline ID {id}")
+                continue
+
+            rephrased_title = rephrase_headline(cleaned_headline, api_key)
             rephrased_title = clean_text(rephrased_title)
 
             keywords = pick_keywords(category)
-            article_html = generate_article(rephrased_title, keywords, api_key, image_url)
+            article_html = generate_article(rephrased_title, keywords, api_key, summary=summary, image_url=image_url)
 
-            if not article_html or len(article_html) < 100:
-                print(f"[WARN] Skipping short article for headline ID {id}")
+            if not article_html:
+                print(f"[WARN] Skipping empty article for headline ID {id}")
                 continue
 
             if is_duplicate(article_html):
                 print(f"[WARN] Skipping duplicate article for headline ID {id}")
                 continue
 
-            # Fix missing title
             final_title = rephrased_title or extract_title_from_content(article_html)
 
-            # Option B: Extract image URL from HTML if missing
             if not image_url:
                 extracted_image = extract_first_image_url(article_html)
                 if extracted_image:
