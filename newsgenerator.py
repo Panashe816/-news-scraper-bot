@@ -11,8 +11,6 @@ import requests
 
 # ------------------- CONFIG -------------------
 DATABASE_URL = "postgresql://universalnews_user:V5niNC00UBFDXwyOvFJhCLjiYHFXZi8b@dpg-d4a28v7diees73cr0bm0-a.virginia-postgres.render.com/universalnews"
-PEXELS_API_KEY = "yhQHsF7l6qljnHqfluzpMWxsLrD6yTdqYlfF40fHKl5OWWaT1bUmBLl7"
-PEXELS_URL = "https://api.pexels.com/v1/search"
 
 OPENROUTER_APIS = {
     0: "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",
@@ -438,8 +436,6 @@ CATEGORY_KEYWORDS = {
     
 }
 
-# Utility functions
-# Utility functions
 
 # -------------------------------------------------------
 # ⭐ CLEAN TEXT (preserve paragraphs, remove AI junk)
@@ -449,7 +445,7 @@ def clean_text(text: str) -> str:
         return ""
 
     # Remove RESPONSE / markdown / code fences
-    text = re.sub(r'\[RESPONSE\]', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'\[RESPONSE\]|\[OUTST\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'```html|```', '', text, flags=re.IGNORECASE)
 
     # Remove control characters except newlines
@@ -459,17 +455,17 @@ def clean_text(text: str) -> str:
     text = re.sub(r'[\u200B-\u200D\uFEFF]', '', text)
 
     # Remove junk tokens
-    text = re.sub(r'(<s>|</s>|<o>|<B>|\[BOS\]|\[OUT\]|\$|\^|⬇️)', '', text)
+    text = re.sub(r'(<s>|</s>|<o>|<B>|\[BOS\]|\$|\^|⬇️|\*\*|#|")', '', text)
 
     # Collapse spaces (keep paragraphs)
     text = re.sub(r'[ ]{2,}', ' ', text)
     text = re.sub(r'\n{3,}', '\n\n', text)
 
     return text.strip()
-# -------------------------------------------------------
 
 
 def clean_headline(headline):
+    # Remove trailing sources like "- Reuters" or "| AP"
     headline = re.sub(r'\s*[-–—|]\s*[^-–—|]+$', '', headline)
     return clean_text(headline)
 
@@ -506,7 +502,7 @@ def fetch_unprocessed_headlines(category, limit=1):
         conn = get_db_connection()
         cur = conn.cursor()
         cur.execute(
-            "SELECT id, headline, published_at, url, source, category "
+            "SELECT id, headline, published_at, url, source, category, image_url "
             "FROM headlines WHERE generated = FALSE AND category = %s "
             "ORDER BY published_at ASC LIMIT %s",
             (category, limit)
@@ -586,16 +582,6 @@ def generate_article(title, keywords, api_key):
         return ""
 
 
-def fetch_cover_image(query):
-    headers = {"Authorization": PEXELS_API_KEY}
-    params = {"query": query, "per_page": 1}
-    try:
-        res = requests.get(PEXELS_URL, headers=headers, params=params)
-        return res.json()['photos'][0]['src']['original']
-    except Exception:
-        return None
-
-
 def save_article_to_db(title, category, html_content):
     title = clean_text(title)
     html_content = clean_text(html_content)
@@ -669,7 +655,7 @@ def generate_articles_batch():
         if not headlines:
             continue
 
-        for id, original_headline, published_at, url, source, cat in headlines:
+        for id, original_headline, published_at, url, source, cat, image_url in headlines:
             title = rephrase_headline(original_headline, api_key)
             title = clean_headline(title)
             title = limit_title_words(title)
@@ -683,8 +669,7 @@ def generate_articles_batch():
             if is_duplicate(article_body):
                 continue
 
-            image_url = fetch_cover_image(title)
-
+            # ✅ USE IMAGE FROM SCRAPER
             final_html = f"<h1>{title}</h1>\n"
             if image_url:
                 final_html += (
