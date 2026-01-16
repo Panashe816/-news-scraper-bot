@@ -55,7 +55,6 @@ CATEGORY_KEYWORDS = {
         "key headlines", "breaking headlines", "headline coverage", "main stories", "headline report",
         "essential news", "news highlights", "top picks", "featured news", "current top stories"
     ],
-    # For the main categories (keep simple defaults if not present)
     "General News": ["general news", "latest updates", "today", "breaking", "report"],
     "World News": ["world news", "international", "global", "diplomacy", "conflict"],
     "Politics": ["politics", "election", "government", "parliament", "policy"],
@@ -70,28 +69,43 @@ def get_db_connection():
     return psycopg2.connect(DATABASE_URL)
 
 def clean_text(text: str) -> str:
+    """
+    IMPORTANT: preserves paragraph breaks.
+    We compress repeated SPACES/TABS but do NOT collapse newlines.
+    """
     if not text:
         return ""
+
     # Remove control characters
     text = re.sub(r'[\x00-\x09\x0B\x0C\x0E-\x1F\x7F-\x9F]', '', text)
+
     # Remove zero-width characters
     text = re.sub(r'[\u200B-\u200D\uFEFF]', '', text)
+
     # Remove junk tokens
     text = re.sub(r'(<s>|</s>|<o>|<B>|\[BOS\]|\[OUT\]|\$|\^|⬇️)', '', text)
-    # Remove leftover Markdown or symbols
+
+    # Remove leftover Markdown or symbols (keep exactly as you requested)
     text = re.sub(r'[*#"]', '', text)
-    text = re.sub(r'\s{2,}', ' ', text)
+
+    # Normalize line endings
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+
+    # Compress spaces/tabs only (DO NOT collapse newlines)
+    text = re.sub(r'[ \t]{2,}', ' ', text)
+
+    # Reduce excessive blank lines
     text = re.sub(r'\n{3,}', '\n\n', text)
+
     return text.strip()
 
 def clean_headline(headline):
     if not headline:
         return ""
-    # Remove incomplete headline prefixes and junk like **BREAKING:**
     headline = re.sub(r'^\**\s*(BREAKING|TRENDING|TOP HEADLINE)[:\-–—]?\s*', '', headline, flags=re.IGNORECASE)
     headline = re.sub(r'[\*\#"]', '', headline)
     headline = re.sub(r'\[RESPONSE\]|\[OUTST\]', '', headline, flags=re.IGNORECASE)
-    headline = re.sub(r'\s*[-–—|]\s*[^-–—|]+$', '', headline)  # Remove trailing junk after dashes/pipes
+    headline = re.sub(r'\s*[-–—|]\s*[^-–—|]+$', '', headline)
     return clean_text(headline).strip()
 
 def strip_html_wrapper(full_html):
@@ -121,7 +135,6 @@ def save_history(text):
             history = json.load(f)
     except:
         history = {}
-    # Fix utcnow deprecation: use timezone-aware UTC datetime
     history[hash_text(text)] = str(datetime.now(timezone.utc))
     with open(HISTORY_FILE, 'w') as f:
         json.dump(history, f, indent=2)
@@ -133,7 +146,8 @@ def extract_title_from_content(content):
     match = re.search(r"^#\s*(.+)", content, re.MULTILINE)
     if match:
         return clean_text(match.group(1))
-    words = content.split()
+    words = re.sub(r"<[^>]+>", " ", content or "")
+    words = clean_text(words).split()
     return " ".join(words[:10]) + "..." if words else "Untitled Article"
 
 def extract_first_image_url(html_content):
@@ -145,8 +159,16 @@ def has_any_img_tag(html_content: str) -> bool:
         return False
     return re.search(r"<img\b", html_content, flags=re.IGNORECASE) is not None
 
-def count_words(text: str) -> int:
-    return len(re.findall(r"\w+", text or ""))
+def count_words_visible_text(html_or_text: str) -> int:
+    """
+    Counts words based on visible text (HTML tags stripped).
+    This makes length checks reliable.
+    """
+    if not html_or_text:
+        return 0
+    text = re.sub(r"<[^>]+>", " ", html_or_text)  # strip tags
+    text = clean_text(text)
+    return len(re.findall(r"\w+", text))
 
 # ---------------- DATABASE FUNCTIONS ----------------
 def fetch_unprocessed_headlines(category, limit=1):
@@ -220,31 +242,93 @@ def save_article_to_db(headline_id, title, category, content, url, source, image
 
 # ---------------- OPENROUTER FUNCTIONS ----------------
 def generate_article(title, keywords, api_key, summary=None, image_url=None, retries=3):
+    """
+    Fixes applied:
+    - No subheadings at all.
+    - Output HTML paragraphs using <p> only (no labels like "Title:" etc).
+    - Better length targeting (aim ~900-1200 words).
+    - Length check uses visible text only.
+    - Soft acceptance: >=800 accept; 650-799 accept (to avoid filtering too much); <650 retry.
+    """
     prompt = (
-        f"Write a highly detailed, engaging, SEO-optimized news article of at least 1000 words "
-        f"for the headline: {title}. Include keywords: {', '.join(keywords)}. "
-        f"Use emotional subheadings, quotes, statistics. "
-        f"Include this summary as context: {summary if summary else ''}. "
-        f"Do NOT include sources."
+        f"Write a detailed, SEO-optimized news article in clean HTML for this headline:\n"
+        f"{title}\n\n"
+        f"Include these keywords naturally: {', '.join(keywords)}.\n"
+        f"Use a professional news tone.\n"
+        f"Include quotes and statistics where reasonable.\n"
+        f"Use this summary only as background context (do not copy it verbatim): {summary if summary else ''}\n\n"
+        f"STRICT FORMAT RULES:\n"
+        f"- Output ONLY HTML (no markdown fences).\n"
+        f"- Do NOT include any subheadings at all.\n"
+        f"- Do NOT write labels like: Title:, Main Stories:, Featured News:, Major Stories:, Subheading:, etc.\n"
+        f"- Use ONLY <p> paragraphs (10 to 16 paragraphs).\n"
+        f"- No bullet lists.\n"
+        f"- Do NOT include sources or citations.\n"
+        f"- Target length: 900 to 1200 words.\n"
     )
+
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    data = {"model": MODEL, "messages": [{"role": "user", "content": prompt}], "temperature": 0.7, "max_tokens": 3000}
+    data = {
+        "model": MODEL,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.7,
+        "max_tokens": 4500  # increased to help hit the length target more reliably
+    }
+
+    best_html = ""
+    best_wc = 0
 
     for attempt in range(retries):
         try:
-            res = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json=data, timeout=30)
-            html_content = res.json().get("choices", [{}])[0].get("message", {}).get("content", "")
-            html_content = strip_html_wrapper(html_content)
+            res = requests.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers=headers,
+                json=data,
+                timeout=45
+            )
+            raw = res.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+
+            html_content = strip_html_wrapper(raw)
             html_content = clean_text(html_content)
 
-            wc = count_words(html_content)
-            if wc >= 400:
+            # If model didn't wrap in <p>, wrap by paragraphs split on blank lines.
+            # (This is a safety net; main paragraphing should come from prompt.)
+            if "<p" not in html_content.lower():
+                parts = [p.strip() for p in html_content.split("\n\n") if p.strip()]
+                if parts:
+                    html_content = "".join([f"<p>{p}</p>" for p in parts])
+
+            wc = count_words_visible_text(html_content)
+            print(f"[DEBUG] Generated word count (visible text): {wc}")
+
+            # Keep the best attempt, even if not accepted yet
+            if wc > best_wc:
+                best_wc = wc
+                best_html = html_content
+
+            # Soft accept logic to avoid filtering too much:
+            # - >=800: accept
+            # - 650-799: accept (to keep throughput high)
+            # - <650: retry
+            if wc >= 800:
+                return html_content
+            elif wc >= 650:
+                print(f"[WARN] Slightly under target ({wc} words) but accepting to avoid filtering.")
                 return html_content
             else:
                 print(f"[WARN] Generated article too short ({wc} words), retrying...")
+
         except Exception as e:
             print(f"[WARN] Article generation attempt {attempt+1} failed: {e}")
             time.sleep(2)
+
+        time.sleep(1.5)
+
+    # If all retries failed to meet thresholds, return the best we got (prevents empty pipeline)
+    if best_html:
+        print(f"[WARN] Returning best available article ({best_wc} words) after retries.")
+        return best_html
+
     return ""
 
 # ---------------- BATCH GENERATOR ----------------
@@ -262,7 +346,6 @@ def generate_articles_batch():
         for id, headline, published_at, url, source, cat_type, image_url, summary in headlines:
             print(f"[DEBUG] Processing headline ID {id}: {headline}")
 
-            # Use original scraper headline (no rephrasing)
             final_title = clean_headline(headline)
             if not final_title:
                 print(f"[WARN] Skipping empty or invalid headline ID {id}")
@@ -283,7 +366,7 @@ def generate_articles_batch():
             if not has_any_img_tag(article_html):
                 if image_url:
                     article_html = (
-                        f'<img src="{image_url}" alt="{final_title}" style="width:100%;border-radius:10px;">\n'
+                        f'<img src="{image_url}" alt="{final_title}" style="width:100%;border-radius:10px;">\n\n'
                         + article_html
                     )
                 else:
@@ -292,14 +375,13 @@ def generate_articles_batch():
                         image_url = extracted_image
                         print(f"[INFO] Extracted image URL from content for headline ID {id}: {image_url}")
             else:
-                # If the model already included images, we can still try to set image_url for DB if missing
+                # If the model already included images, still try to set image_url for DB if missing
                 if not image_url:
                     extracted_image = extract_first_image_url(article_html)
                     if extracted_image:
                         image_url = extracted_image
                         print(f"[INFO] Extracted image URL from content for headline ID {id}: {image_url}")
 
-            # Save to DB using scraper summary (not content slice)
             ok = save_article_to_db(
                 id,
                 final_title or extract_title_from_content(article_html),
