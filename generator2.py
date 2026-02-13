@@ -7,6 +7,9 @@ import time
 import re
 import os
 from datetime import datetime, timedelta, timezone
+from dotenv import load_dotenv
+load_dotenv()
+
 
 # ---------------- CONFIG ----------------
 DATABASE_URL = "postgresql://universalnews_user:V5niNC00UBFDXwyOvFJhCLjiYHFXZi8b@dpg-d4a28v7diees73cr0bm0-a.virginia-postgres.render.com/universalnews"
@@ -283,7 +286,7 @@ def generate_article(title, keywords, api_key, summary=None, image_url=None, ret
         "model": MODEL,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.7,
-        "max_tokens": 4500  # increased to help hit the length target more reliably
+        "max_tokens": 1600  # 🔽 reduced from 4500 to control cost + length
     }
 
     best_html = ""
