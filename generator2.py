@@ -5,17 +5,21 @@ import json
 import random
 import time
 import re
+import os
 from datetime import datetime, timedelta, timezone
 
 # ---------------- CONFIG ----------------
 DATABASE_URL = "postgresql://universalnews_user:V5niNC00UBFDXwyOvFJhCLjiYHFXZi8b@dpg-d4a28v7diees73cr0bm0-a.virginia-postgres.render.com/universalnews"
 
+# ✅ OpenRouter API keys moved to .env / environment variables
+# Expected env vars:
+# OPENROUTER_KEY_0 ... OPENROUTER_KEY_4
 OPENROUTER_APIS = {
-    0: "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",
-    1: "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",
-    2: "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",
-    3: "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",
-    4: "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",
+    0: os.getenv("OPENROUTER_KEY_0", "").strip(),
+    1: os.getenv("OPENROUTER_KEY_1", "").strip(),
+    2: os.getenv("OPENROUTER_KEY_2", "").strip(),
+    3: os.getenv("OPENROUTER_KEY_3", "").strip(),
+    4: os.getenv("OPENROUTER_KEY_4", "").strip(),
 }
 
 MODEL = "mistralai/mistral-7b-instruct"
@@ -170,6 +174,13 @@ def count_words_visible_text(html_or_text: str) -> int:
     text = clean_text(text)
     return len(re.findall(r"\w+", text))
 
+# ✅ Fix: cap summary length to prevent huge prompt token usage
+def clamp_summary(summary, max_chars=800):
+    if not summary:
+        return ""
+    summary = clean_text(summary)
+    return summary[:max_chars]
+
 # ---------------- DATABASE FUNCTIONS ----------------
 def fetch_unprocessed_headlines(category, limit=1):
     try:
@@ -244,12 +255,12 @@ def save_article_to_db(headline_id, title, category, content, url, source, image
 def generate_article(title, keywords, api_key, summary=None, image_url=None, retries=3):
     """
     Fixes applied:
-    - No subheadings at all.
-    - Output HTML paragraphs using <p> only (no labels like "Title:" etc).
-    - Better length targeting (aim ~900-1200 words).
-    - Length check uses visible text only.
-    - Soft acceptance: >=800 accept; 650-799 accept (to avoid filtering too much); <650 retry.
+    - Summary capped (prevents huge prompt tokens).
+    - Token usage logging (shows what's burning credits).
+    - (Everything else unchanged.)
     """
+    summary = clamp_summary(summary, 800)
+
     prompt = (
         f"Write a detailed, SEO-optimized news article in clean HTML for this headline:\n"
         f"{title}\n\n"
@@ -286,7 +297,19 @@ def generate_article(title, keywords, api_key, summary=None, image_url=None, ret
                 json=data,
                 timeout=45
             )
-            raw = res.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+
+            j = res.json()
+
+            # ✅ Token usage logging
+            usage = j.get("usage", {})
+            if usage:
+                print(
+                    f"[USAGE] prompt={usage.get('prompt_tokens')} "
+                    f"completion={usage.get('completion_tokens')} "
+                    f"total={usage.get('total_tokens')}"
+                )
+
+            raw = j.get("choices", [{}])[0].get("message", {}).get("content", "")
 
             html_content = strip_html_wrapper(raw)
             html_content = clean_text(html_content)
@@ -333,10 +356,21 @@ def generate_article(title, keywords, api_key, summary=None, image_url=None, ret
 
 # ---------------- BATCH GENERATOR ----------------
 def generate_articles_batch():
+    # ✅ Basic env validation (prevents running with missing keys)
+    if not any(OPENROUTER_APIS.values()):
+        raise RuntimeError("No OpenRouter keys found. Set OPENROUTER_KEY_0..OPENROUTER_KEY_4 in your environment/.env")
+
     for category in ALL_BUCKETS:
         print(f"\n[INFO] Generating articles for category: {category}")
         api_index = random.choice(list(OPENROUTER_APIS.keys()))
         api_key = OPENROUTER_APIS[api_index]
+
+        if not api_key:
+            print(f"[WARN] Missing OPENROUTER_KEY_{api_index} — picking another key.")
+            available = [k for k in OPENROUTER_APIS.values() if k]
+            if not available:
+                raise RuntimeError("All OpenRouter keys are missing/empty. Fix your .env/environment variables.")
+            api_key = random.choice(available)
 
         headlines = fetch_unprocessed_headlines(category, limit=ARTICLES_PER_SITE)
         if not headlines:
