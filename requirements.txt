@@ -1,7 +1,8 @@
-fastapi
-uvicorn
-sqlalchemy
-psycopg2-binary
-requests
-feedparser
-python-dotenv
+fastapi==0.104.1
+uvicorn[standard]==0.24.0
+sqlalchemy==2.0.34
+python-dotenv==1.0.0
+python-multipart==0.0.6
+psycopg==3.1.9
+jinja2==3.1.4
+google-auth==2.33.0
