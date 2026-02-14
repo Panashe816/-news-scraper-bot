@@ -200,6 +200,58 @@ def clamp_summary(summary, max_chars=800):
     summary = clean_text(summary)
     return summary[:max_chars]
 
+def sanitize_article_html(html_content: str, headline: str) -> str:
+    if not html_content:
+        return ""
+
+    h = clean_text(headline or "").lower()
+
+    # 1) Remove any heading tags the model may add
+    html_content = re.sub(r"<h1[^>]*>.*?</h1>", "", html_content, flags=re.IGNORECASE | re.DOTALL)
+    html_content = re.sub(r"<h2[^>]*>.*?</h2>", "", html_content, flags=re.IGNORECASE | re.DOTALL)
+    html_content = re.sub(r"<h3[^>]*>.*?</h3>", "", html_content, flags=re.IGNORECASE | re.DOTALL)
+
+    # 2) Remove links but keep text: <a ...>TEXT</a> -> TEXT
+    html_content = re.sub(r'<a\s+[^>]*>(.*?)</a>', r'\1', html_content, flags=re.IGNORECASE | re.DOTALL)
+
+    # 3) Remove common "byline / published" paragraphs
+    def _strip_byline_paragraphs(match):
+        p = match.group(0)
+        visible = clean_text(re.sub(r"<[^>]+>", " ", p)).strip()
+        vlow = visible.lower()
+
+        if (
+            vlow.startswith("by ")
+            or vlow.startswith("published ")
+            or vlow.startswith("updated ")
+            or " correspondent" in vlow
+            or " reporter" in vlow
+            or " senior " in vlow
+            or " | published" in vlow
+        ):
+            return ""
+        return p
+
+    html_content = re.sub(
+        r"<p\b[^>]*>.*?</p>",
+        _strip_byline_paragraphs,
+        html_content,
+        flags=re.IGNORECASE | re.DOTALL
+    )
+
+    # 4) Remove duplicated first paragraph if it repeats the headline
+    m = re.search(r"<p\b[^>]*>(.*?)</p>", html_content, flags=re.IGNORECASE | re.DOTALL)
+    if m:
+        first_p_inner = m.group(1)
+        first_p_visible = clean_text(re.sub(r"<[^>]+>", " ", first_p_inner)).strip()
+        fp = first_p_visible.lower()
+
+        if h and (fp == h or fp.startswith(h) or (len(h) > 20 and h in fp)):
+            html_content = html_content[:m.start()] + html_content[m.end():]
+
+    html_content = clean_text(html_content)
+    return html_content
+
 # ---------------- DATABASE FUNCTIONS ----------------
 def fetch_unprocessed_headlines(category, limit=1):
     try:
@@ -280,6 +332,7 @@ def generate_article(title, keywords, api_key, summary=None, image_url=None, ret
     - shortened prompt: 8-10 paragraphs, target 700-900 words
     - reduced retries count (default 1)
     - token usage logging preserved
+    - prompt updated to forbid: headline repetition, bylines/dates, hyperlinks
     """
     summary = clamp_summary(summary, 800)
 
@@ -297,6 +350,9 @@ def generate_article(title, keywords, api_key, summary=None, image_url=None, ret
         f"- Use ONLY <p> paragraphs (8 to 10 paragraphs).\n"
         f"- No bullet lists.\n"
         f"- Do NOT include sources or citations.\n"
+        f"- Do NOT repeat the headline anywhere in the body.\n"
+        f"- Do NOT include author/byline/date lines.\n"
+        f"- Do NOT include hyperlinks or <a> tags.\n"
         f"- Target length: 700 to 900 words.\n"
     )
 
@@ -380,6 +436,8 @@ def generate_article(title, keywords, api_key, summary=None, image_url=None, ret
             f"You are continuing the SAME article.\n"
             f"Output ONLY additional HTML <p> paragraphs.\n"
             f"Do NOT repeat earlier paragraphs.\n"
+            f"Do NOT include author/byline/date lines.\n"
+            f"Do NOT include hyperlinks or <a> tags.\n"
             f"Add 2 to 4 paragraphs to help reach 700-900 words total.\n\n"
             f"ARTICLE END (context only):\n"
             f"{tail_text}\n"
@@ -448,6 +506,12 @@ def generate_articles_batch():
 
             if not article_html:
                 print(f"[WARN] Skipping empty article for headline ID {id}")
+                continue
+
+            article_html = sanitize_article_html(article_html, final_title)
+
+            if not article_html:
+                print(f"[WARN] Skipping empty article after sanitize for headline ID {id}")
                 continue
 
             if is_duplicate(article_html):
