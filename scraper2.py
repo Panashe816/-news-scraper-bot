@@ -12,7 +12,7 @@ ensure_requirements()
 import re
 import time
 import requests
-import psycopg2
+import psycopg as psycopg2
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 import xml.etree.ElementTree as ET
