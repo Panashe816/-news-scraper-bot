@@ -10,7 +10,7 @@ ensure_requirements()
 
 # --- now safe to import installed packages ---
 import requests
-import psycopg2
+import psycopg as psycopg2
 import hashlib
 import json
 import random
