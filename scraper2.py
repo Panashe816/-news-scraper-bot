@@ -1,3 +1,14 @@
+# --- MUST BE FIRST (before any 3rd-party imports) ---
+import sys, subprocess, os
+
+def ensure_requirements():
+    req = os.path.join(os.path.dirname(__file__), "requirements.txt")
+    if os.path.exists(req):
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", req])
+
+ensure_requirements()
+
+# --- now safe to import installed packages ---
 import re
 import time
 import requests
@@ -6,6 +17,7 @@ from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 import xml.etree.ElementTree as ET
 from urllib.parse import urlparse
+
 
 # =========================================================
 # CONFIG
