@@ -124,7 +124,11 @@ def clean_headline(headline):
     headline = re.sub(r'^\**\s*(BREAKING|TRENDING|TOP HEADLINE)[:\-–—]?\s*', '', headline, flags=re.IGNORECASE)
     headline = re.sub(r'[\*\#"]', '', headline)
     headline = re.sub(r'\[RESPONSE\]|\[OUTST\]', '', headline, flags=re.IGNORECASE)
-    headline = re.sub(r'\s*[-–—|]\s*[^-–—|]+$', '', headline)
+
+    # ✅ FIX: only strip trailing source suffixes, not hyphens inside words (Ex-Florida, U.S.-China, etc.)
+    headline = re.sub(r'\s*\|\s*[^|]+$', '', headline)          # "... | Source"
+    headline = re.sub(r'\s+[–—-]\s+[^–—-]+$', '', headline)     # "... - Source" (requires spaces)
+
     return clean_text(headline).strip()
 
 def strip_html_wrapper(full_html):
