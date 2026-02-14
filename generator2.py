@@ -267,17 +267,20 @@ def save_article_to_db(headline_id, title, category, content, url, source, image
         return False
 
 # ---------------- OPENROUTER FUNCTIONS ----------------
-def generate_article(title, keywords, api_key, summary=None, image_url=None, retries=3):
+def generate_article(title, keywords, api_key, summary=None, image_url=None, retries=1):
     """
-    Fixes applied:
-    - Summary capped (prevents huge prompt tokens).
-    - Token usage logging (shows what's burning credits).
-    - (Everything else unchanged.)
+    Fixes applied (only):
+    - max_tokens reduced to 1100
+    - retry only if under 400 words
+    - continue with 300-400 tokens (uses 350) instead of more full retries
+    - shortened prompt: 8-10 paragraphs, target 700-900 words
+    - reduced retries count (default 1)
+    - token usage logging preserved
     """
     summary = clamp_summary(summary, 800)
 
     prompt = (
-        f"Write a detailed, SEO-optimized news article in clean HTML for this headline:\n"
+        f"Write a professional, SEO-optimized news article in clean HTML for this headline:\n"
         f"{title}\n\n"
         f"Include these keywords naturally: {', '.join(keywords)}.\n"
         f"Use a professional news tone.\n"
@@ -287,84 +290,120 @@ def generate_article(title, keywords, api_key, summary=None, image_url=None, ret
         f"- Output ONLY HTML (no markdown fences).\n"
         f"- Do NOT include any subheadings at all.\n"
         f"- Do NOT write labels like: Title:, Main Stories:, Featured News:, Major Stories:, Subheading:, etc.\n"
-        f"- Use ONLY <p> paragraphs (10 to 16 paragraphs).\n"
+        f"- Use ONLY <p> paragraphs (8 to 10 paragraphs).\n"
         f"- No bullet lists.\n"
         f"- Do NOT include sources or citations.\n"
-        f"- Target length: 900 to 1200 words.\n"
+        f"- Target length: 700 to 900 words.\n"
     )
 
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    data = {
-        "model": MODEL,
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.7,
-        "max_tokens": 1600  # 🔽 reduced from 4500 to control cost + length
-    }
+
+    def _call_openrouter(user_prompt: str, max_tokens: int):
+        data = {
+            "model": MODEL,
+            "messages": [{"role": "user", "content": user_prompt}],
+            "temperature": 0.7,
+            "max_tokens": max_tokens
+        }
+
+        res = requests.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers=headers,
+            json=data,
+            timeout=45
+        )
+
+        j = res.json()
+
+        # ✅ Token usage logging
+        usage = j.get("usage", {})
+        if usage:
+            print(
+                f"[USAGE] prompt={usage.get('prompt_tokens')} "
+                f"completion={usage.get('completion_tokens')} "
+                f"total={usage.get('total_tokens')}"
+            )
+
+        raw = j.get("choices", [{}])[0].get("message", {}).get("content", "") or ""
+        html_content = strip_html_wrapper(raw)
+        html_content = clean_text(html_content)
+
+        # Safety net: ensure <p> tags exist
+        if "<p" not in html_content.lower():
+            parts = [p.strip() for p in html_content.split("\n\n") if p.strip()]
+            if parts:
+                html_content = "".join([f"<p>{p}</p>" for p in parts])
+
+        return html_content
 
     best_html = ""
     best_wc = 0
 
+    # First attempt (max_tokens=1100)
+    html_content = _call_openrouter(prompt, max_tokens=1100)
+    wc = count_words_visible_text(html_content)
+    print(f"[DEBUG] Generated word count (visible text): {wc}")
+
+    if wc > best_wc:
+        best_wc = wc
+        best_html = html_content
+
+    # Full retry ONLY if under 400 words
     for attempt in range(retries):
-        try:
-            res = requests.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers=headers,
-                json=data,
-                timeout=45
-            )
-
-            j = res.json()
-
-            # ✅ Token usage logging
-            usage = j.get("usage", {})
-            if usage:
-                print(
-                    f"[USAGE] prompt={usage.get('prompt_tokens')} "
-                    f"completion={usage.get('completion_tokens')} "
-                    f"total={usage.get('total_tokens')}"
-                )
-
-            raw = j.get("choices", [{}])[0].get("message", {}).get("content", "")
-
-            html_content = strip_html_wrapper(raw)
-            html_content = clean_text(html_content)
-
-            # If model didn't wrap in <p>, wrap by paragraphs split on blank lines.
-            # (This is a safety net; main paragraphing should come from prompt.)
-            if "<p" not in html_content.lower():
-                parts = [p.strip() for p in html_content.split("\n\n") if p.strip()]
-                if parts:
-                    html_content = "".join([f"<p>{p}</p>" for p in parts])
-
-            wc = count_words_visible_text(html_content)
-            print(f"[DEBUG] Generated word count (visible text): {wc}")
-
-            # Keep the best attempt, even if not accepted yet
-            if wc > best_wc:
-                best_wc = wc
-                best_html = html_content
-
-            # Soft accept logic to avoid filtering too much:
-            # - >=800: accept
-            # - 650-799: accept (to keep throughput high)
-            # - <650: retry
-            if wc >= 800:
-                return html_content
-            elif wc >= 650:
-                print(f"[WARN] Slightly under target ({wc} words) but accepting to avoid filtering.")
-                return html_content
-            else:
-                print(f"[WARN] Generated article too short ({wc} words), retrying...")
-
-        except Exception as e:
-            print(f"[WARN] Article generation attempt {attempt+1} failed: {e}")
-            time.sleep(2)
-
+        if wc >= 400:
+            break
+        print(f"[WARN] Generated article too short ({wc} words), retrying (under 400)...")
         time.sleep(1.5)
+        html_content = _call_openrouter(prompt, max_tokens=1100)
+        wc = count_words_visible_text(html_content)
+        print(f"[DEBUG] Generated word count (visible text): {wc}")
+        if wc > best_wc:
+            best_wc = wc
+            best_html = html_content
 
-    # If all retries failed to meet thresholds, return the best we got (prevents empty pipeline)
+    # Continue with 300-400 tokens (uses 350) if still below target range
+    continues = 0
+    while wc < 700 and continues < 2:
+        continues += 1
+        print(f"[WARN] Under target ({wc} words). Continuing ({continues}/2) with 350 tokens...")
+
+        # Provide a small tail excerpt for continuity (keeps prompt tokens down)
+        tail_text = re.sub(r"<[^>]+>", " ", html_content)
+        tail_text = clean_text(tail_text)
+        tail_text = tail_text[-800:] if len(tail_text) > 800 else tail_text
+
+        continue_prompt = (
+            f"You are continuing the SAME article.\n"
+            f"Output ONLY additional HTML <p> paragraphs.\n"
+            f"Do NOT repeat earlier paragraphs.\n"
+            f"Add 2 to 4 paragraphs to help reach 700-900 words total.\n\n"
+            f"ARTICLE END (context only):\n"
+            f"{tail_text}\n"
+        )
+
+        extra_html = _call_openrouter(continue_prompt, max_tokens=350)
+        if extra_html:
+            html_content = (html_content.strip() + "\n" + extra_html.strip()).strip()
+
+        wc = count_words_visible_text(html_content)
+        print(f"[DEBUG] Word count after continue: {wc}")
+
+        if wc > best_wc:
+            best_wc = wc
+            best_html = html_content
+
+    # Accept logic:
+    # - >=700: accept
+    # - 600-699: accept with warning (to keep throughput high)
+    # - <600: return best available (prevents pipeline break)
+    if wc >= 700:
+        return html_content
+    elif wc >= 600:
+        print(f"[WARN] Slightly under target ({wc} words) but accepting to avoid filtering.")
+        return html_content
+
     if best_html:
-        print(f"[WARN] Returning best available article ({best_wc} words) after retries.")
+        print(f"[WARN] Returning best available article ({best_wc} words) after retries/continues.")
         return best_html
 
     return ""
