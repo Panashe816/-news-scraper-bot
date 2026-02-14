@@ -1,3 +1,14 @@
+# --- MUST BE FIRST (before any 3rd-party imports) ---
+import sys, subprocess, os
+
+def ensure_requirements():
+    req = os.path.join(os.path.dirname(__file__), "requirements.txt")
+    if os.path.exists(req):
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", req])
+
+ensure_requirements()
+
+# --- now safe to import installed packages ---
 import requests
 import psycopg2
 import hashlib
@@ -5,10 +16,11 @@ import json
 import random
 import time
 import re
-import os
 from datetime import datetime, timedelta, timezone
 from dotenv import load_dotenv
+
 load_dotenv()
+
 
 
 # ---------------- CONFIG ----------------
