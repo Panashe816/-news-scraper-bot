@@ -38,7 +38,7 @@ OPENROUTER_APIS = {
 }
 
 MODEL = "mistralai/mistral-7b-instruct"
-ARTICLES_PER_SITE = 10  # Number of articles per category
+ARTICLES_PER_SITE = 1  # Number of articles per category
 HISTORY_FILE = "generated_articles.json"
 
 # Buckets/categories produced by scraper2 (must match exactly)
