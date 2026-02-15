@@ -39,7 +39,7 @@ RSS_RETRIES = 3              # total attempts
 RSS_BACKOFF_SECONDS = 2      # exponential backoff base (2, 4, 8...)
 
 # How many per bucket
-MAX_PER_BUCKET = 10
+MAX_PER_BUCKET = 3
 
 # Special buckets timing
 BREAKING_HOURS = 6
