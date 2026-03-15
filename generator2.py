@@ -37,7 +37,7 @@ OPENROUTER_APIS = {
     4: os.getenv("OPENROUTER_KEY_4", "").strip(),
 }
 
-MODEL = "openai/gpt-4o-mini"
+MODEL = "meta-llama/llama-3.1-8b-instruct"
 ARTICLES_PER_SITE = 1  # Number of articles per category
 HISTORY_FILE = "generated_articles.json"
 
