@@ -372,7 +372,31 @@ def generate_article(title, keywords, api_key, summary=None, image_url=None, ret
             headers=headers,
             json=data,
             timeout=45
-        )
+       )
+
+# ================= DEBUG =================
+print("\n========== OPENROUTER DEBUG ==========")
+print(f"HTTP Status : {res.status_code}")
+print(f"Headers     : {dict(res.headers)}")
+print("Response:")
+print(res.text)
+print("======================================\n")
+
+try:
+    res.raise_for_status()
+except Exception as e:
+    print(f"[ERROR] HTTP request failed: {e}")
+    return ""
+
+try:
+    j = res.json()
+except Exception as e:
+    print(f"[ERROR] Failed to parse JSON: {e}")
+    print(res.text)
+    return ""
+
+print(f"[DEBUG] Parsed JSON keys: {list(j.keys())}")
+# ========================================
 
         j = res.json()
 
