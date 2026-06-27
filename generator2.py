@@ -37,7 +37,7 @@ OPENROUTER_APIS = {
     4: os.getenv("OPENROUTER_KEY_4", "").strip(),
 }
 
-MODEL = "mistralai/mistral-7b-instruct"
+MODEL = "google/gemini-2.5-flash-lite"
 ARTICLES_PER_SITE = 10  # Number of articles per category
 ARTICLES_PER_SITE = 1  # Number of articles per category
 HISTORY_FILE = "generated_articles.json"
