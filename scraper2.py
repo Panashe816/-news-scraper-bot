@@ -393,18 +393,56 @@ def parse_feed_title(root) -> str:
     return clean_text(t) if t else ""
 
 def find_image_in_item(item_node) -> str:
+    """
+    Returns the highest-resolution image available from an RSS item.
+
+    Fixes blurry Guardian (and other RSS) images by selecting the
+    largest media:content/media:thumbnail instead of the first one.
+    """
+
+    best_url = ""
+    best_width = -1
+
+    # Look through every media:content and media:thumbnail
     for child in item_node.iter():
         tag = child.tag.lower()
+
         if tag.endswith("content") or tag.endswith("thumbnail"):
             url = child.attrib.get("url") or child.attrib.get("href")
-            if url and isinstance(url, str) and url.startswith("http"):
-                return url
 
+            if not url or not isinstance(url, str):
+                continue
+
+            if not url.startswith("http"):
+                continue
+
+            # Read the width attribute if available
+            try:
+                width = int(child.attrib.get("width", 0))
+            except Exception:
+                width = 0
+
+            # Keep the largest image found
+            if width > best_width:
+                best_width = width
+                best_url = url
+
+    if best_url:
+        print(f"[DEBUG] Selected RSS image width={best_width}: {best_url}")
+        return best_url
+
+    # Fallback to enclosure images
     for child in item_node.iter():
         if child.tag.lower().endswith("enclosure"):
             url = child.attrib.get("url")
             typ = (child.attrib.get("type") or "").lower()
-            if url and url.startswith("http") and ("image" in typ or typ == ""):
+
+            if (
+                url
+                and isinstance(url, str)
+                and url.startswith("http")
+                and ("image" in typ or typ == "")
+            ):
                 return url
 
     return ""
