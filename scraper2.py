@@ -447,6 +447,31 @@ def find_image_in_item(item_node) -> str:
 
     return ""
 
+
+def get_best_image(article_url: str, rss_image: str = "") -> str:
+    """Prefer og:image/twitter:image, otherwise use RSS image."""
+    if article_url:
+        try:
+            r=requests.get(article_url,headers={"User-Agent":"Mozilla/5.0"},timeout=HTTP_TIMEOUT)
+            if r.status_code==200:
+                html=r.text
+                pats=[
+                    r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+                    r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+                    r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\']([^"\']+)["\']',
+                    r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']twitter:image["\']',
+                ]
+                for p in pats:
+                    m=re.search(p,html,re.IGNORECASE)
+                    if m:
+                        u=m.group(1).strip()
+                        if u.startswith("http"):
+                            return u
+        except Exception:
+            pass
+    return rss_image or ""
+
+
 def fetch_rss_feed(feed_url: str):
     xml_text = safe_get_text_with_retry(feed_url, f"RSS {feed_url}")
     if not xml_text:
@@ -475,7 +500,7 @@ def fetch_rss_feed(feed_url: str):
         if not within_last_hours(pub, LOOKBACK_HOURS):
             continue
 
-        img = find_image_in_item(it)
+        img = get_best_image(link, find_image_in_item(it))
 
         out.append({
             "published_at": pub,
@@ -504,7 +529,7 @@ def fetch_rss_feed(feed_url: str):
         if not within_last_hours(updated, LOOKBACK_HOURS):
             continue
 
-        img = find_image_in_item(ent)
+        img = get_best_image(link, find_image_in_item(ent))
 
         out.append({
             "published_at": updated,
