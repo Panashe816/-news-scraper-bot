@@ -24,8 +24,9 @@ load_dotenv()
 
 
 # ---------------- CONFIG ----------------
-DATABASE_URL = "postgresql://universalnews_user:V5niNC00UBFDXwyOvFJhCLjiYHFXZi8b@dpg-d4a28v7diees73cr0bm0-a.virginia-postgres.render.com/universalnews"
-
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+if not DATABASE_URL:
+    raise RuntimeError("DATABASE_URL environment variable is required")
 # ✅ OpenRouter API keys moved to .env / environment variables
 # Expected env vars:
 # OPENROUTER_KEY_0 ... OPENROUTER_KEY_4
