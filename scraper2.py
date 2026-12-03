@@ -37,8 +37,9 @@ import json
 # CONFIG
 # =========================================================
 
-DATABASE_URL = "postgresql://universalnews_user:V5niNC00UBFDXwyOvFJhCLjiYHFXZi8b@dpg-d4a28v7diees73cr0bm0-a.virginia-postgres.render.com/universalnews"
-
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+if not DATABASE_URL:
+    raise RuntimeError("DATABASE_URL environment variable is required")
 # APIs (optional; some may be rate-limited)
 NEWSAPI_KEY    = "a72047b413fb4ebcb17d351ead96da4b"
 CURRENTS_KEY   = "1bJ9VpAqWsHbNTMHOKjiiP2dQ-roqtpFYestilkyTyxWymcI"
